@@ -14,3 +14,15 @@ Prompts are in order and unedited, including follow-ups, errors and fix requests
 ### 2
 
 > yes, do the renames and start PROMPTS.md
+
+## Step 1: Understand the starter
+
+### 3
+
+> Looks good lets move on to step 1
+
+## Step 2: Switch the model and add the first tool
+
+### 4
+
+> yes, start the first commit and remove the MCP panel
