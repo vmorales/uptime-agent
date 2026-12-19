@@ -26,3 +26,19 @@ Prompts are in order and unedited, including follow-ups, errors and fix requests
 ### 4
 
 > yes, start the first commit and remove the MCP panel
+
+### 5
+
+> 400 level responses should not count as down. Also, can you tell me why you chose Llama 3.3? The cloudflare models page shows several versions of Llama. Why 3.3?
+
+### 6
+
+> yes please
+
+### 7
+
+> Do you think a 400 level response should mean a system is "down"?
+
+### 8
+
+> I always thought that 400 level codes were "user" error, not "server" error, i.e. the user sent something bad to the server, but if the standard is as you say, then use the default plus a per-monitor list

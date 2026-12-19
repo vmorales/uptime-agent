@@ -11,15 +11,51 @@ import {
 } from "ai";
 import { z } from "zod";
 import { withoutDuplicateChunks } from "./workers-ai";
+import { parseCheckUrl, runCheck, type CheckResult } from "./checks";
 
 export class ChatAgent extends AIChatAgent<Env> {
   maxPersistedMessages = 100;
   chatRecovery = true;
 
+  // Runs each time the agent wakes up. IF NOT EXISTS makes it safe to repeat.
+  async onStart() {
+    this.sql`create table if not exists checks (
+      id integer primary key autoincrement,
+      url text not null,
+      checked_at integer not null,
+      up integer not null,
+      status integer,
+      response_ms integer,
+      error text
+    )`;
+    this.sql`create index if not exists checks_by_url_time
+      on checks (url, checked_at)`;
+  }
+
+  /** Checks a URL once and stores the result. Scheduled checks will reuse this. */
+  async checkUrl(input: string): Promise<CheckResult | { error: string }> {
+    const url = parseCheckUrl(input);
+    if (typeof url === "string") return { error: url };
+
+    const result = await runCheck(url);
+    this
+      .sql`insert into checks (url, checked_at, up, status, response_ms, error)
+      values (${result.url}, ${result.checkedAt}, ${result.up ? 1 : 0},
+              ${result.status}, ${result.responseMs}, ${result.error})`;
+    return result;
+  }
+
   async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
     const workersai = createWorkersAI({
       binding: withoutDuplicateChunks(this.env.AI)
     });
+
+    // Llama sometimes repeats a failed tool call. Within one reply, return the
+    // first result for a URL instead of making the request again.
+    const checkedThisReply = new Map<
+      string,
+      ReturnType<typeof this.checkUrl>
+    >();
 
     const result = streamText({
       model: workersai("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
@@ -27,7 +63,7 @@ export class ChatAgent extends AIChatAgent<Env> {
       }),
       // Workers AI stops at 256 output tokens by default, which truncates replies
       maxOutputTokens: 1024,
-      system: `You are Uptime Agent, a concise assistant for engineers who want to know whether their services are up. You can schedule, list and cancel reminders, and look up the user's timezone. You cannot check or monitor URLs yet: if asked, say so, and never invent a status, response time or incident. Only use a tool when the request needs it.
+      system: `You are Uptime Agent, a concise assistant for engineers who want to know whether their services are up. You can check whether a URL is up right now, schedule, list and cancel reminders, and look up the user's timezone. You cannot monitor URLs on a schedule yet: if asked, say so. Never invent a status, response time or incident: only report what a tool returned. A URL is up when it answers with a 2xx or 3xx status; anything else, including 4xx, counts as down. Always give the status code. Only use a tool when the request needs it.
 
 ${getSchedulePrompt({ date: new Date() })}
 
@@ -39,6 +75,30 @@ If the user asks to schedule a task, use the schedule tool to schedule the task.
         reasoning: "before-last-message"
       }),
       tools: {
+        checkUrl: tool({
+          description:
+            "Check right now whether a website or HTTP endpoint is up. Returns status code, response time and any error.",
+          inputSchema: z.object({
+            url: z
+              .string()
+              .describe("The URL to check, e.g. https://example.com")
+          }),
+          execute: async ({ url }) => {
+            const key = url.trim();
+            if (!checkedThisReply.has(key)) {
+              checkedThisReply.set(key, this.checkUrl(url));
+            }
+            const result = await checkedThisReply.get(key)!;
+            if ("checkedAt" in result) {
+              return {
+                ...result,
+                checkedAt: new Date(result.checkedAt).toISOString()
+              };
+            }
+            return result;
+          }
+        }),
+
         // Client-side tool: no execute function — the browser handles it
         getUserTimezone: tool({
           description:

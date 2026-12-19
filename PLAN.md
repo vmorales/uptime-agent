@@ -70,6 +70,7 @@ My day job includes synthetic monitoring: scheduled checks that tell engineers w
 - [ ] `startMonitoring(url, intervalMinutes)`, `stopMonitoring(url)` and `listMonitors()` tools using the agent's built-in scheduling
 - [ ] Scheduled runs reuse the same logic as `checkUrl` and store results
 - [ ] Interval and URL-count limits enforced
+- [ ] Optional per-monitor list of expected status codes (e.g. 401 for a login-protected API). Default: 2xx and 3xx are up, anything else is down
 
 ### Step 4: Memory that's useful
 - [ ] `getHistory(url, timeWindow)` tool returning uptime percentage, average and worst response time, and failures, as a summary
