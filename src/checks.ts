@@ -20,7 +20,8 @@ export type CheckResult = {
  */
 export function parseCheckUrl(input: string): URL | string {
   const trimmed = input.trim();
-  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed)
+  // A scheme is letters then ":"; "example.com:81" is a host and port instead
+  const withScheme = /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(trimmed)
     ? trimmed
     : `https://${trimmed}`;
 
@@ -39,6 +40,9 @@ export function parseCheckUrl(input: string): URL | string {
   if (isPrivateHost(url.hostname)) {
     return `${url.hostname} is a private or local address and cannot be checked.`;
   }
+  // The fragment is never sent to the server, and keeping it would let
+  // /page and /page#top become two different monitors
+  url.hash = "";
   return url;
 }
 
@@ -47,7 +51,10 @@ export function parseCheckUrl(input: string): URL | string {
  * Reject the obvious ones first so the user gets a clear reason.
  */
 function isPrivateHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const host = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, ""); // "localhost." is the same host as "localhost"
   if (host === "localhost" || host.endsWith(".localhost")) return true;
   if (host.endsWith(".local") || host.endsWith(".internal")) return true;
 
@@ -66,7 +73,13 @@ function isPrivateHost(hostname: string): boolean {
   }
   if (host.includes(":")) {
     // IPv6: loopback, unspecified, unique-local (fc00::/7), link-local (fe80::/10)
-    return host === "::1" || host === "::" || /^(f[cd]|fe[89ab])/.test(host);
+    // ::ffff: is an IPv4 address written as IPv6, e.g. [::ffff:127.0.0.1]
+    return (
+      host === "::1" ||
+      host === "::" ||
+      host.startsWith("::ffff:") ||
+      /^(f[cd]|fe[89ab])/.test(host)
+    );
   }
   return false;
 }
@@ -75,13 +88,21 @@ function isPrivateHost(hostname: string): boolean {
  * Default rule: 2xx and 3xx are up, anything else is down. A 4xx is a client
  * error in HTTP terms, but the monitor sends the same request every time, so a
  * 4xx usually means a route was removed or something is misconfigured.
- * Monitors that expect e.g. a 401 will be able to say so (Step 3).
+ *
+ * A monitor can list the codes it expects instead, e.g. [401] for a
+ * login-protected API. When the list is given, it alone decides.
  */
-export function isUp(status: number): boolean {
+export function isUp(status: number, expectedStatuses?: number[]): boolean {
+  if (expectedStatuses && expectedStatuses.length > 0) {
+    return expectedStatuses.includes(status);
+  }
   return status >= 200 && status < 400;
 }
 
-export async function runCheck(url: URL): Promise<CheckResult> {
+export async function runCheck(
+  url: URL,
+  expectedStatuses?: number[]
+): Promise<CheckResult> {
   const checkedAt = Date.now();
   const start = performance.now();
   try {
@@ -97,7 +118,7 @@ export async function runCheck(url: URL): Promise<CheckResult> {
     return {
       url: url.toString(),
       checkedAt,
-      up: isUp(response.status),
+      up: isUp(response.status, expectedStatuses),
       status: response.status,
       responseMs,
       error: null

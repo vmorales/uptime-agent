@@ -42,3 +42,17 @@ Prompts are in order and unedited, including follow-ups, errors and fix requests
 ### 8
 
 > I always thought that 400 level codes were "user" error, not "server" error, i.e. the user sent something bad to the server, but if the standard is as you say, then use the default plus a per-monitor list
+
+## Step 3: Scheduled checks
+
+### 9
+
+> yes please
+
+### 10
+
+> Yes build commit 1 with your choices. I have one clarifying question: The SDK definition for "scheduleEvery" method has the interval parameter as 'seconds' but the table column name is 'interval_minutes'. Why is that?
+
+### 11
+
+> yes switch to model Llama 4 Scout and confirm if there are any edge cases that may require tests

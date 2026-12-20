@@ -359,9 +359,9 @@ function Chat() {
               contents={
                 <div className="flex flex-wrap justify-center gap-2">
                   {[
-                    "What can you help me with?",
-                    "What timezone am I in?",
-                    "Remind me in 5 minutes to check my site"
+                    "Is example.com up?",
+                    "Watch https://example.com every 10 minutes",
+                    "What am I monitoring?"
                   ].map((prompt) => (
                     <Button
                       key={prompt}
