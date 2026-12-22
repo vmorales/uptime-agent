@@ -64,3 +64,13 @@ Prompts are in order and unedited, including follow-ups, errors and fix requests
 ### 13
 
 > yes add the test. i have already commited the previous changes.
+
+## Step 4: History and SRE prompt
+
+### 14
+
+> pls do the commit and lets move on to step 4
+
+### 15
+
+> yes build commit 1 with those choices

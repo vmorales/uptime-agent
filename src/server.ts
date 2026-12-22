@@ -11,6 +11,11 @@ import {
 import { z } from "zod";
 import { withoutDuplicateChunks } from "./workers-ai";
 import { parseCheckUrl, runCheck, type CheckResult } from "./checks";
+import {
+  HISTORY_MAX_HOURS,
+  summarizeChecks,
+  type HistorySummary
+} from "./history";
 
 // Guardrails, so the agent can't be used to flood a site
 const MIN_INTERVAL_MINUTES = 5;
@@ -44,6 +49,55 @@ function forModel(result: CheckResult | { error: string }) {
     return { ...result, checkedAt: new Date(result.checkedAt).toISOString() };
   }
   return result;
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+
+type CheckRow = {
+  checked_at: number;
+  up: number; // SQLite has no boolean: 1 or 0
+  status: number | null;
+  response_ms: number | null;
+  error: string | null;
+};
+
+/** A history summary with ISO dates, for the model. */
+function historyForModel(url: string, hours: number, summary: HistorySummary) {
+  const iso = (ms: number) => new Date(ms).toISOString();
+  if (summary.checks === 0) {
+    return {
+      url,
+      hours,
+      checks: 0,
+      note: `No checks of this URL in the last ${hours} hours.`
+    };
+  }
+  const shown = summary.incidents.length;
+  return {
+    url,
+    hours,
+    checks: summary.checks,
+    // The data may cover less than the window, e.g. if monitoring started later
+    dataFrom: iso(summary.firstCheckAt!),
+    dataTo: iso(summary.lastCheckAt!),
+    uptimePercent: summary.uptimePercent,
+    avgResponseMs: summary.avgResponseMs,
+    worstResponse: summary.worstResponse && {
+      ms: summary.worstResponse.ms,
+      at: iso(summary.worstResponse.at)
+    },
+    currentlyUp: summary.currentlyUp,
+    incidentCount: summary.incidentCount,
+    incidents: summary.incidents.map((incident) => ({
+      start: iso(incident.start),
+      end: incident.end === null ? "ongoing" : iso(incident.end),
+      failedChecks: incident.failedChecks,
+      reasons: incident.reasons
+    })),
+    ...(summary.incidentCount > shown && {
+      note: `Showing the latest ${shown} of ${summary.incidentCount} incidents.`
+    })
+  };
 }
 
 function parseExpected(json: string | null): number[] | undefined {
@@ -89,6 +143,9 @@ export class ChatAgent extends AIChatAgent<Env> {
       .sql`insert into checks (url, checked_at, up, status, response_ms, error)
       values (${result.url}, ${result.checkedAt}, ${result.up ? 1 : 0},
               ${result.status}, ${result.responseMs}, ${result.error})`;
+    // Keep only as much history as getHistory can ask for
+    this.sql`delete from checks where url = ${result.url}
+      and checked_at < ${result.checkedAt - HISTORY_MAX_HOURS * HOUR_MS}`;
     return result;
   }
 
@@ -231,6 +288,55 @@ export class ChatAgent extends AIChatAgent<Env> {
     }));
   }
 
+  /** Summarizes one URL's checks, or every monitored URL's when none is given. */
+  getHistory(input: string | undefined, requestedHours: number) {
+    if (!Number.isInteger(requestedHours) || requestedHours < 1) {
+      return {
+        error: "The window must be a whole number of hours, at least 1."
+      };
+    }
+    // Asking for more than is kept gets everything that is kept, with a note,
+    // so the model doesn't have to retry (Scout tends to write retries as text)
+    const hours = Math.min(requestedHours, HISTORY_MAX_HOURS);
+    const capped = requestedHours > hours;
+    let urls: string[];
+    if (input?.trim()) {
+      const url = parseCheckUrl(input);
+      if (typeof url === "string") return { error: url };
+      urls = [url.toString()];
+    } else {
+      urls = this
+        .sql<MonitorRow>`select url from monitors order by created_at`.map(
+        (monitor) => monitor.url
+      );
+      if (urls.length === 0) return { error: "No URLs are being monitored." };
+    }
+
+    const since = Date.now() - hours * HOUR_MS;
+    return urls.map((url) => {
+      const rows = this.sql<CheckRow>`
+        select checked_at, up, status, response_ms, error from checks
+        where url = ${url} and checked_at >= ${since}
+        order by checked_at`;
+      const summary = summarizeChecks(
+        rows.map((row) => ({
+          checkedAt: row.checked_at,
+          up: row.up === 1,
+          status: row.status,
+          responseMs: row.response_ms,
+          error: row.error
+        }))
+      );
+      const result = historyForModel(url, hours, summary);
+      return capped
+        ? {
+            ...result,
+            limit: `Check results are kept for ${HISTORY_MAX_HOURS / 24} days, so this covers the last ${hours} hours, not ${requestedHours}.`
+          }
+        : result;
+    });
+  }
+
   async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
     const workersai = createWorkersAI({
       binding: withoutDuplicateChunks(this.env.AI)
@@ -325,6 +431,26 @@ Never invent a status, response time or incident: only report what a tool return
               ? monitors
               : "No URLs are being monitored.";
           }
+        }),
+
+        getHistory: tool({
+          description: `Summarize past checks: uptime percentage, average and worst response time, and incidents (outages). Use it for any question about what happened before now. Covers up to the last ${HISTORY_MAX_HOURS} hours.`,
+          inputSchema: z.object({
+            url: z
+              .string()
+              .nullish()
+              .describe(
+                "The URL to summarize. Leave out for all monitored URLs"
+              ),
+            hours: z.coerce
+              .number()
+              .nullish()
+              .describe("How many hours back to look. Default 24")
+          }),
+          execute: (input) =>
+            once("getHistory", input, async () =>
+              this.getHistory(input.url ?? undefined, input.hours ?? 24)
+            )
         }),
 
         // Client-side tool: no execute function — the browser handles it
