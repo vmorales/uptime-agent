@@ -74,3 +74,15 @@ Prompts are in order and unedited, including follow-ups, errors and fix requests
 ### 15
 
 > yes build commit 1 with those choices
+
+### 16
+
+> commit it and build commit 2
+
+### 17
+
+> can i run this now and use it? i just ran 'npm dev run', went to the localhost page, typed 'are you monitoring any sites' into the prompt but it is non-responsive.
+
+### 18
+
+> yes add the server-side check

@@ -12,8 +12,10 @@ import { after, before, describe, it } from "node:test";
 import {
   CHECK_TIMEOUT_MS,
   isUp,
+  mentionedSites,
   parseCheckUrl,
-  runCheck
+  runCheck,
+  siteOf
 } from "../src/checks.ts";
 
 /** Asserts the input is accepted and returns the normalized URL string. */
@@ -103,6 +105,47 @@ describe("parseCheckUrl", () => {
     accepted("http://172.32.0.1"); // just outside 172.16.0.0/12
     accepted("http://100.128.0.1"); // just outside 100.64.0.0/10
     accepted("https://local.example.com"); // .local only as a suffix
+  });
+});
+
+describe("mentionedSites", () => {
+  const sites = (text: string) => [...mentionedSites(text)].sort();
+
+  it("finds bare hosts and full URLs", () => {
+    assert.deepEqual(
+      sites(
+        "Watch example.com and https://api.test.dev/health every 10 minutes"
+      ),
+      ["api.test.dev", "example.com"]
+    );
+  });
+
+  it("ignores case, surrounding punctuation and www.", () => {
+    assert.deepEqual(sites("Is (WWW.Example.com)?"), ["example.com"]);
+    assert.deepEqual(sites('stop "example.com",'), ["example.com"]);
+  });
+
+  it("finds hosts with a port", () => {
+    assert.deepEqual(sites("check example.com:8080 please"), ["example.com"]);
+  });
+
+  it("matches international domains however they are written", () => {
+    assert.deepEqual(sites("monitor bücher.de"), ["xn--bcher-kva.de"]);
+  });
+
+  it("finds nothing in text without a site", () => {
+    assert.deepEqual(sites("are you monitoring any sites?"), []);
+    assert.deepEqual(sites("stop it. now!"), []);
+  });
+
+  it("skips private addresses, which can't be monitored anyway", () => {
+    assert.deepEqual(sites("check localhost:3000 and 192.168.1.1"), []);
+  });
+
+  it("compares with siteOf, which also drops www.", () => {
+    const url = parseCheckUrl("https://www.example.com/") as URL;
+    assert.equal(siteOf(url), "example.com");
+    assert.ok(mentionedSites("example.com").has(siteOf(url)));
   });
 });
 

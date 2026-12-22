@@ -10,12 +10,19 @@ import {
 } from "ai";
 import { z } from "zod";
 import { withoutDuplicateChunks } from "./workers-ai";
-import { parseCheckUrl, runCheck, type CheckResult } from "./checks";
+import {
+  mentionedSites,
+  parseCheckUrl,
+  runCheck,
+  siteOf,
+  type CheckResult
+} from "./checks";
 import {
   HISTORY_MAX_HOURS,
   summarizeChecks,
   type HistorySummary
 } from "./history";
+import { timeFormatter, type FormatTime } from "./time";
 
 // Guardrails, so the agent can't be used to flood a site
 const MIN_INTERVAL_MINUTES = 5;
@@ -36,6 +43,30 @@ type MonitorRow = {
 // and it starts doing the same instead of calling tools.
 const HISTORY_MESSAGES = 10;
 
+/** The text the user typed in these messages. */
+function userText(messages: UIMessage[]): string {
+  return messages
+    .filter((message) => message.role === "user")
+    .flatMap((message) => message.parts)
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("\n");
+}
+
+/**
+ * An error for the model when the user never named this URL's site in `text`,
+ * so a guess (Scout sometimes stops or starts example.com on its own) changes
+ * nothing. Invalid URLs pass, so the tool itself can explain what is wrong.
+ */
+function notMentioned(input: string, text: string): { error: string } | null {
+  const url = parseCheckUrl(input);
+  if (typeof url === "string" || mentionedSites(text).has(siteOf(url))) {
+    return null;
+  }
+  return {
+    error: `The user did not mention ${url.hostname} in their latest messages, so nothing was changed. Ask them which URL they mean.`
+  };
+}
+
 function recentMessages(messages: UIMessage[]): UIMessage[] {
   const recent = messages.slice(-HISTORY_MESSAGES);
   // Start at a user message so the model never sees a reply without its question
@@ -43,10 +74,10 @@ function recentMessages(messages: UIMessage[]): UIMessage[] {
   return firstUser === -1 ? recent : recent.slice(firstUser);
 }
 
-/** Dates as ISO strings, which the model reads more reliably than epoch ms. */
-function forModel(result: CheckResult | { error: string }) {
+/** A check result with its time in the user's timezone, for the model. */
+function forModel(result: CheckResult | { error: string }, format: FormatTime) {
   if ("checkedAt" in result) {
-    return { ...result, checkedAt: new Date(result.checkedAt).toISOString() };
+    return { ...result, checkedAt: format(result.checkedAt) };
   }
   return result;
 }
@@ -61,9 +92,13 @@ type CheckRow = {
   error: string | null;
 };
 
-/** A history summary with ISO dates, for the model. */
-function historyForModel(url: string, hours: number, summary: HistorySummary) {
-  const iso = (ms: number) => new Date(ms).toISOString();
+/** A history summary with times in the user's timezone, for the model. */
+function historyForModel(
+  url: string,
+  hours: number,
+  summary: HistorySummary,
+  format: FormatTime
+) {
   if (summary.checks === 0) {
     return {
       url,
@@ -78,19 +113,19 @@ function historyForModel(url: string, hours: number, summary: HistorySummary) {
     hours,
     checks: summary.checks,
     // The data may cover less than the window, e.g. if monitoring started later
-    dataFrom: iso(summary.firstCheckAt!),
-    dataTo: iso(summary.lastCheckAt!),
+    dataFrom: format(summary.firstCheckAt!),
+    dataTo: format(summary.lastCheckAt!),
     uptimePercent: summary.uptimePercent,
     avgResponseMs: summary.avgResponseMs,
     worstResponse: summary.worstResponse && {
       ms: summary.worstResponse.ms,
-      at: iso(summary.worstResponse.at)
+      at: format(summary.worstResponse.at)
     },
     currentlyUp: summary.currentlyUp,
     incidentCount: summary.incidentCount,
     incidents: summary.incidents.map((incident) => ({
-      start: iso(incident.start),
-      end: incident.end === null ? "ongoing" : iso(incident.end),
+      start: format(incident.start),
+      end: incident.end === null ? "ongoing" : format(incident.end),
       failedChecks: incident.failedChecks,
       reasons: incident.reasons
     })),
@@ -152,7 +187,8 @@ export class ChatAgent extends AIChatAgent<Env> {
   async startMonitoring(
     input: string,
     intervalMinutes: number,
-    expectedStatuses?: number[]
+    expectedStatuses: number[] | undefined,
+    format: FormatTime
   ) {
     const url = parseCheckUrl(input);
     if (typeof url === "string") return { error: url };
@@ -212,7 +248,7 @@ export class ChatAgent extends AIChatAgent<Env> {
       intervalMinutes,
       expectedStatuses: expected ?? "default (2xx and 3xx are up)",
       updated: Boolean(existing),
-      firstCheck: forModel(firstCheck)
+      firstCheck: forModel(firstCheck, format)
     };
   }
 
@@ -256,7 +292,7 @@ export class ChatAgent extends AIChatAgent<Env> {
     return { stopped: key, note: "Past check results are kept." };
   }
 
-  listMonitors() {
+  listMonitors(format: FormatTime) {
     const rows = this.sql<
       MonitorRow & {
         last_checked_at: number | null;
@@ -280,7 +316,7 @@ export class ChatAgent extends AIChatAgent<Env> {
         row.last_checked_at === null
           ? null
           : {
-              at: new Date(row.last_checked_at).toISOString(),
+              at: format(row.last_checked_at),
               up: row.last_up === 1,
               status: row.last_status,
               error: row.last_error
@@ -289,7 +325,11 @@ export class ChatAgent extends AIChatAgent<Env> {
   }
 
   /** Summarizes one URL's checks, or every monitored URL's when none is given. */
-  getHistory(input: string | undefined, requestedHours: number) {
+  getHistory(
+    input: string | undefined,
+    requestedHours: number,
+    format: FormatTime
+  ) {
     if (!Number.isInteger(requestedHours) || requestedHours < 1) {
       return {
         error: "The window must be a whole number of hours, at least 1."
@@ -327,7 +367,7 @@ export class ChatAgent extends AIChatAgent<Env> {
           error: row.error
         }))
       );
-      const result = historyForModel(url, hours, summary);
+      const result = historyForModel(url, hours, summary, format);
       return capped
         ? {
             ...result,
@@ -338,6 +378,19 @@ export class ChatAgent extends AIChatAgent<Env> {
   }
 
   async onChatMessage(_onFinish: unknown, options?: OnChatMessageOptions) {
+    // The browser sends its timezone with every message (see app.tsx)
+    const { timeZone, format } = timeFormatter(options?.body?.timezone);
+
+    // What the user typed, for checking that start and stop act on a site
+    // they named. Starting may use the recent conversation ("is example.com
+    // up?" then "monitor it"); stopping needs the latest message, because a
+    // wrong stop silently ends a monitor.
+    const recent = recentMessages(this.messages);
+    const recentText = userText(recent);
+    const latestText = userText(
+      recent.filter((m) => m.role === "user").slice(-1)
+    );
+
     const workersai = createWorkersAI({
       binding: withoutDuplicateChunks(this.env.AI)
     });
@@ -357,12 +410,24 @@ export class ChatAgent extends AIChatAgent<Env> {
       }),
       // Workers AI stops at 256 output tokens by default, which truncates replies
       maxOutputTokens: 1024,
-      system: `You are Uptime Agent, a concise assistant for engineers who want to know whether their services are up. You can check a URL right now, monitor up to ${MAX_MONITORS} URLs on a schedule (every ${MIN_INTERVAL_MINUTES} minutes at most often), stop monitoring, list monitors, and look up the user's timezone.
+      // No sampling randomness: at the default, Scout sometimes answered
+      // "are you monitoring any sites" with an empty reply
+      temperature: 0,
+      system: `You are Uptime Agent, an on-call assistant for engineers. You check whether websites and APIs are up, monitor up to ${MAX_MONITORS} URLs on a schedule (every ${MIN_INTERVAL_MINUTES} minutes at most often), and summarize what happened to them over the last ${HISTORY_MAX_HOURS / 24} days.
 
-Act only on the user's latest message: earlier requests in the conversation have already been handled. Call each tool at most once per URL, then answer. If the user asks for an interval below ${MIN_INTERVAL_MINUTES} minutes, tell them the minimum and ask what they want instead of picking an interval yourself.
+The user's timezone is ${timeZone} and it is now ${format(Date.now())}. Times from tools are already in this timezone: repeat them as given.
 
-Never invent a status, response time or incident: only report what a tool returned. A URL is up when it answers with a 2xx or 3xx status, unless its monitor lists expected status codes. Always give the status code. If a tool returns an error, explain it plainly. Only use a tool when the request needs it.`,
-      messages: await convertToModelMessages(recentMessages(this.messages)),
+How to answer:
+- Act only on the user's latest message: earlier requests in the conversation have already been handled. Call each tool at most once per URL.
+- Only start or stop monitoring when the latest message asks for it, for a URL the user gave.
+- Lead with the answer, up or down, then the numbers the tool returned, such as the status code and response time. Keep it to one to three short sentences, or a short list for several URLs.
+- For any question about the past, such as "what happened overnight" or "how reliable is it", use the history. Work out the number of hours from the current time.
+- Only report what a tool returned. Never invent a status, time or incident. You may suggest a likely cause or a next step, but say that it is a guess.
+- A URL is up when it answers with a 2xx or 3xx status, unless its monitor lists expected status codes.
+- If the user asks for an interval below ${MIN_INTERVAL_MINUTES} minutes, give the minimum and ask what they want instead of picking one yourself.
+- If a tool returns an error, explain it plainly.
+- Never mention tool or function names, and don't end with tips about what else you can do.`,
+      messages: await convertToModelMessages(recent),
       tools: {
         checkUrl: tool({
           description:
@@ -376,7 +441,8 @@ Never invent a status, response time or incident: only report what a tool return
             forModel(
               await once("checkUrl", url.trim(), () =>
                 this.checkUrl(url, this.expectedStatusesFor(url))
-              )
+              ),
+              format
             )
         }),
 
@@ -402,12 +468,14 @@ Never invent a status, response time or incident: only report what a tool return
                 "Only if the user says which status codes mean up, e.g. [401] for a login-protected API"
               )
           }),
-          execute: (input) =>
+          execute: async (input) =>
+            notMentioned(input.url, recentText) ??
             once("startMonitoring", input, () =>
               this.startMonitoring(
                 input.url,
                 input.intervalMinutes,
-                input.expectedStatuses ?? undefined
+                input.expectedStatuses ?? undefined,
+                format
               )
             )
         }),
@@ -417,19 +485,32 @@ Never invent a status, response time or incident: only report what a tool return
           inputSchema: z.object({
             url: z.string().describe("The monitored URL to stop")
           }),
-          execute: ({ url }) =>
+          execute: async ({ url }) =>
+            notMentioned(url, latestText) ??
             once("stopMonitoring", url.trim(), () => this.stopMonitoring(url))
         }),
 
         listMonitors: tool({
           description:
             "List the URLs being monitored, with their interval and latest result.",
-          inputSchema: z.object({}),
-          execute: async () => {
-            const monitors = this.listMonitors();
-            return monitors.length > 0
-              ? monitors
-              : "No URLs are being monitored.";
+          // Shaped for Scout: with no input at all it often answers with
+          // nothing, and it repeats the call when an empty list comes back as
+          // a sentence instead of { count: 0 }
+          inputSchema: z.object({
+            url: z
+              .string()
+              .nullish()
+              .describe("Only this URL. Leave out to list all monitors")
+          }),
+          execute: async ({ url }) => {
+            const key = url?.trim() ? parseCheckUrl(url) : undefined;
+            const monitors = this.listMonitors(format).filter(
+              (monitor) =>
+                key === undefined ||
+                typeof key === "string" ||
+                monitor.url === key.toString()
+            );
+            return { count: monitors.length, monitors };
           }
         }),
 
@@ -449,15 +530,8 @@ Never invent a status, response time or incident: only report what a tool return
           }),
           execute: (input) =>
             once("getHistory", input, async () =>
-              this.getHistory(input.url ?? undefined, input.hours ?? 24)
+              this.getHistory(input.url ?? undefined, input.hours ?? 24, format)
             )
-        }),
-
-        // Client-side tool: no execute function — the browser handles it
-        getUserTimezone: tool({
-          description:
-            "Get the user's timezone from their browser. Use this when you need to know the user's local time.",
-          inputSchema: z.object({})
         })
       },
       // If the last step only repeated earlier calls, forbid tools for the next

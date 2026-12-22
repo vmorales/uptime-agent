@@ -269,17 +269,11 @@ function Chat() {
   } = useAgentChat({
     agent,
     experimental_throttle: 100,
-    onToolCall: async ({ toolCall, addToolOutput }) => {
-      if (toolCall.toolName === "getUserTimezone") {
-        addToolOutput({
-          toolCallId: toolCall.toolCallId,
-          output: {
-            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-            localTime: new Date().toLocaleTimeString()
-          }
-        });
-      }
-    }
+    // Sent with every message, so the agent can show times in the user's
+    // timezone. A function, so it is read again on each send.
+    body: () => ({
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone
+    })
   });
 
   const isStreaming = status === "streaming" || status === "submitted";

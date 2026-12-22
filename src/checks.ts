@@ -47,6 +47,29 @@ export function parseCheckUrl(input: string): URL | string {
 }
 
 /**
+ * The sites named in some text, e.g. a user's message. Used to make sure the
+ * model only starts or stops monitoring a site the user actually mentioned.
+ * Each word is read the way parseCheckUrl reads input, so "Example.com?",
+ * "https://www.example.com/health" and "bücher.de" are all found.
+ */
+export function mentionedSites(text: string): Set<string> {
+  const sites = new Set<string>();
+  for (const word of text.split(/\s+/)) {
+    // Drop punctuation around the word: "(example.com)," -> "example.com"
+    const trimmed = word.replace(/^[("'<]+|[.,;:!?)"'>]+$/g, "");
+    if (!trimmed.includes(".")) continue; // "hello" is not a site
+    const url = parseCheckUrl(trimmed);
+    if (typeof url !== "string") sites.add(siteOf(url));
+  }
+  return sites;
+}
+
+/** A URL's site, for comparing: lowercase host without "www.". */
+export function siteOf(url: URL): string {
+  return url.hostname.replace(/^www\./, "");
+}
+
+/**
  * Workers blocks private addresses itself, but answers with a bare 403.
  * Reject the obvious ones first so the user gets a clear reason.
  */
