@@ -86,3 +86,20 @@ Prompts are in order and unedited, including follow-ups, errors and fix requests
 ### 18
 
 > yes add the server-side check
+
+## Step 5: Deploy
+
+### 19
+
+> commit it and move on to step 5
+
+### 20
+
+> I started monitoring a site yesterday and it looks good. this is the response to my query on what happened:
+> [Image #1: screenshot of the deployed app answering "How many hits have you made on reddit.com and what is the average response time of all?" with a getHistory call: 288 checks in 24 hours, 100% uptime, 46 ms average, 1045 ms worst, no incidents]
+
+## Step 6: Submission
+
+### 21
+
+> I save the screenshot to docs/history-example.png. You can link it in the README.
