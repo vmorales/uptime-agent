@@ -10,7 +10,7 @@ _After a day of checks every 5 minutes, the agent answers from stored results: 2
 
 ## Why I built this
 
-<!-- TODO (Vicky): in your own words, per PLAN.md -->
+My current role as an SRE requires monitoring many applications via several different platforms (Grafana, Dynatrace). One of the standard monitoring tools is a simple "up" check. Though not as robust as a health check, it felt like a good first AI agent project to dip my toe into.
 
 ## What it does
 

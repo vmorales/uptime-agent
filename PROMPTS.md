@@ -103,3 +103,19 @@ Prompts are in order and unedited, including follow-ups, errors and fix requests
 ### 21
 
 > I save the screenshot to docs/history-example.png. You can link it in the README.
+
+### 22
+
+> how do I shut down the monitor running on cloudflare?
+
+### 23
+
+> commit the README and screenshot
+
+### 24
+
+> Good call. I maded changes to the README. Please commit again.
+
+### 25
+
+> yes, merge those two commits
