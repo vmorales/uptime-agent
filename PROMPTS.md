@@ -119,3 +119,7 @@ Prompts are in order and unedited, including follow-ups, errors and fix requests
 ### 25
 
 > yes, merge those two commits
+
+### 26
+
+> push it to github
