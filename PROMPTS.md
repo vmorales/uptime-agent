@@ -123,3 +123,11 @@ Prompts are in order and unedited, including follow-ups, errors and fix requests
 ### 26
 
 > push it to github
+
+### 27
+
+> tick off the finished steps in PLAN.md
+
+### 28
+
+> yes add the note, then commit and push
